@@ -142,11 +142,11 @@ impl VaSynthPlugin {
         };
 
         let pitch_semitones = if entry.has_detune_mod {
-            let unmod_norm = self.params.detune_cents.unmodulated_normalized_value();
-            let base_detune = self.params.detune_cents.preview_plain(unmod_norm);
+            let unmod_norm = self.params.osc2_detune_cents.unmodulated_normalized_value();
+            let base_detune = self.params.osc2_detune_cents.preview_plain(unmod_norm);
             let mod_detune = self
                 .params
-                .detune_cents
+                .osc2_detune_cents
                 .preview_plain(unmod_norm + entry.detune_norm_offset);
             (mod_detune - base_detune) / 100.0
         } else {

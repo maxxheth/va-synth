@@ -8,6 +8,7 @@ pub mod voice;
 use voice::Voice;
 
 pub const MAX_VOICES: usize = 16;
+pub const MAX_UNISON_VOICES: usize = 7;
 const MAX_TERMINATED: usize = 64;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -27,12 +28,39 @@ pub enum FilterMode {
     HighPass,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum NoiseType {
+    #[default]
+    White,
+    Pink,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SubOctave {
+    #[default]
+    MinusOne,
+    MinusTwo,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct SynthParams {
-    pub waveform: Waveform,
-    pub pulse_width: f32,
-    pub detune_cents: f32,
+    pub osc1_waveform: Waveform,
+    pub osc1_octave: i8,
+    pub osc1_semitones: i8,
+    pub osc1_detune_cents: f32,
+    pub osc1_pulse_width: f32,
+    pub osc1_level: f32,
+    pub osc2_waveform: Waveform,
+    pub osc2_octave: i8,
+    pub osc2_semitones: i8,
+    pub osc2_detune_cents: f32,
+    pub osc2_pulse_width: f32,
+    pub osc2_level: f32,
+    pub osc2_hard_sync: bool,
     pub sub_level: f32,
+    pub sub_octave: SubOctave,
+    pub noise_type: NoiseType,
+    pub noise_level: f32,
     pub filter_mode: FilterMode,
     pub filter_cutoff_hz: f32,
     pub filter_resonance: f32,
@@ -49,15 +77,32 @@ pub struct SynthParams {
     pub master_gain: f32,
     pub glide_s: f32,
     pub mono_mode: bool,
+    pub unison_voices: u8,
+    pub unison_detune_cents: f32,
+    pub unison_stereo_spread: f32,
+    pub unison_phase_spread: f32,
 }
 
 impl Default for SynthParams {
     fn default() -> Self {
         Self {
-            waveform: Waveform::Saw,
-            pulse_width: 0.5,
-            detune_cents: 8.0,
+            osc1_waveform: Waveform::Saw,
+            osc1_octave: 0,
+            osc1_semitones: 0,
+            osc1_detune_cents: 0.0,
+            osc1_pulse_width: 0.5,
+            osc1_level: 0.8,
+            osc2_waveform: Waveform::Saw,
+            osc2_octave: 0,
+            osc2_semitones: 0,
+            osc2_detune_cents: 8.0,
+            osc2_pulse_width: 0.5,
+            osc2_level: 0.8,
+            osc2_hard_sync: false,
             sub_level: 0.25,
+            sub_octave: SubOctave::MinusOne,
+            noise_type: NoiseType::White,
+            noise_level: 0.0,
             filter_mode: FilterMode::LowPass,
             filter_cutoff_hz: 2400.0,
             filter_resonance: 0.2,
@@ -74,6 +119,10 @@ impl Default for SynthParams {
             master_gain: 0.5,
             glide_s: 0.0,
             mono_mode: false,
+            unison_voices: 1,
+            unison_detune_cents: 15.0,
+            unison_stereo_spread: 0.5,
+            unison_phase_spread: 0.0,
         }
     }
 }
@@ -170,7 +219,9 @@ impl SynthEngine {
         Self {
             sample_rate: sanitize_sample_rate(sample_rate),
             params: SynthParams::default(),
-            voices: [Voice::new(); MAX_VOICES],
+            voices: core::array::from_fn(|i| {
+                Voice::with_noise_seed(0x9E37_79B9_u32.wrapping_mul(i as u32 + 1) ^ 0xA5A5_5A5A)
+            }),
             age_counter: 0,
             last_pitch: None,
             mono_stack: [MonoHeldNote::EMPTY; MAX_VOICES],
@@ -269,7 +320,16 @@ impl SynthEngine {
             };
             self.mono_stack_len += 1;
 
-            self.voices[0].start(voice_id, channel, note, velocity, age, prev_pitch, legato);
+            self.voices[0].start(
+                voice_id,
+                channel,
+                note,
+                velocity,
+                age,
+                prev_pitch,
+                legato,
+                self.params.unison_phase_spread,
+            );
             self.last_pitch = Some(note as f32);
             return;
         }
@@ -293,6 +353,7 @@ impl SynthEngine {
                 age,
                 poly_glide_from,
                 false,
+                self.params.unison_phase_spread,
             );
             return;
         }
@@ -307,6 +368,7 @@ impl SynthEngine {
                 age,
                 poly_glide_from,
                 false,
+                self.params.unison_phase_spread,
             );
             return;
         }
@@ -330,6 +392,7 @@ impl SynthEngine {
             age,
             poly_glide_from,
             false,
+            self.params.unison_phase_spread,
         );
     }
 
@@ -378,6 +441,7 @@ impl SynthEngine {
                         self.age_counter,
                         prev_pitch,
                         true,
+                        self.params.unison_phase_spread,
                     );
                 } else if self.voices[0].is_active() {
                     self.voices[0].release();
@@ -438,6 +502,7 @@ impl SynthEngine {
                 self.age_counter,
                 prev_pitch,
                 false,
+                self.params.unison_phase_spread,
             );
         }
     }
@@ -850,5 +915,461 @@ mod tests {
         engine.drain_terminated_voices(|tv| terminated.push(tv));
         assert_eq!(terminated.len(), 2);
         assert_eq!(terminated[1].voice_id, Some(1));
+    }
+
+    #[test]
+    fn dual_osc_independent_pitch_waveform_and_levels() {
+        let mut engine_a = SynthEngine::new(48_000.0);
+        let mut engine_b = SynthEngine::new(48_000.0);
+
+        engine_a.set_params(SynthParams {
+            osc1_waveform: Waveform::Sine,
+            osc1_octave: -1,
+            osc1_level: 1.0,
+            osc2_level: 0.0,
+            sub_level: 0.0,
+            noise_level: 0.0,
+            ..SynthParams::default()
+        });
+        engine_b.set_params(SynthParams {
+            osc1_level: 0.0,
+            osc2_waveform: Waveform::Pulse,
+            osc2_semitones: 7,
+            osc2_pulse_width: 0.25,
+            osc2_level: 1.0,
+            sub_level: 0.0,
+            noise_level: 0.0,
+            ..SynthParams::default()
+        });
+
+        engine_a.note_on(Some(1), 0, 60, 0.8);
+        engine_b.note_on(Some(1), 0, 60, 0.8);
+
+        let mut energy_a = 0.0_f32;
+        let mut energy_b = 0.0_f32;
+        let mut diff_energy = 0.0_f32;
+        for _ in 0..1024 {
+            let (la, ra) = engine_a.next_frame();
+            let (lb, rb) = engine_b.next_frame();
+            assert!(la.is_finite() && ra.is_finite() && lb.is_finite() && rb.is_finite());
+            energy_a += la * la;
+            energy_b += lb * lb;
+            diff_energy += (la - lb).abs();
+        }
+        assert!(energy_a > 0.1, "osc1-only output was silent");
+        assert!(energy_b > 0.1, "osc2-only output was silent");
+        assert!(diff_energy > 1.0, "osc1 and osc2 outputs were identical");
+    }
+
+    #[test]
+    fn osc2_hard_sync_changes_timbre_and_stays_finite() {
+        let mut free_engine = SynthEngine::new(48_000.0);
+        let mut sync_engine = SynthEngine::new(48_000.0);
+
+        let base = SynthParams {
+            osc1_waveform: Waveform::Saw,
+            osc1_level: 0.0, // isolate Osc 2 to observe sync reset directly
+            osc2_waveform: Waveform::Triangle,
+            osc2_octave: 1,
+            osc2_semitones: 5,
+            osc2_level: 1.0,
+            sub_level: 0.0,
+            noise_level: 0.0,
+            filter_cutoff_hz: 12_000.0,
+            ..SynthParams::default()
+        };
+        free_engine.set_params(SynthParams {
+            osc2_hard_sync: false,
+            ..base
+        });
+        sync_engine.set_params(SynthParams {
+            osc2_hard_sync: true,
+            ..base
+        });
+
+        free_engine.note_on(Some(1), 0, 48, 0.9);
+        sync_engine.note_on(Some(1), 0, 48, 0.9);
+
+        let mut diff = 0.0_f32;
+        for _ in 0..2048 {
+            let (lf, rf) = free_engine.next_frame();
+            let (ls, rs) = sync_engine.next_frame();
+            assert!(lf.is_finite() && rf.is_finite() && ls.is_finite() && rs.is_finite());
+            assert!(ls.abs() <= 1.0 && rs.abs() <= 1.0);
+            diff += (lf - ls).abs();
+        }
+        assert!(diff > 1.0, "hard sync did not alter Osc 2 output");
+    }
+
+    #[test]
+    fn white_and_pink_noise_bounded_and_pink_has_low_freq_tilt() {
+        use crate::osc::NoiseGen;
+
+        let mut white_gen = NoiseGen::new(12345);
+        let mut pink_gen = NoiseGen::new(12345);
+
+        let n = 16_384;
+        let mut w_prev = 0.0_f32;
+        let mut p_prev = 0.0_f32;
+        let mut w_energy = 0.0_f32;
+        let mut p_energy = 0.0_f32;
+        let mut w_diff_energy = 0.0_f32;
+        let mut p_diff_energy = 0.0_f32;
+
+        for i in 0..n {
+            let w = white_gen.next_sample(NoiseType::White);
+            let p = pink_gen.next_sample(NoiseType::Pink);
+            assert!(w.is_finite() && w.abs() <= 1.0, "white out of bounds: {w}");
+            assert!(p.is_finite() && p.abs() <= 1.0, "pink out of bounds: {p}");
+            w_energy += w * w;
+            p_energy += p * p;
+            if i > 0 {
+                w_diff_energy += (w - w_prev) * (w - w_prev);
+                p_diff_energy += (p - p_prev) * (p - p_prev);
+            }
+            w_prev = w;
+            p_prev = p;
+        }
+
+        assert!(w_energy / n as f32 > 0.1, "white noise energy too low");
+        assert!(p_energy / n as f32 > 0.01, "pink noise energy too low");
+
+        // First-difference energy ratio measures high-frequency vs low-frequency content.
+        // Pink noise (-3dB/oct) has much lower diff-to-signal ratio than white noise (~2.0).
+        let w_ratio = w_diff_energy / w_energy;
+        let p_ratio = p_diff_energy / p_energy;
+        assert!(
+            p_ratio < w_ratio * 0.5,
+            "expected pink noise to have stronger low-freq tilt: p_ratio={p_ratio}, w_ratio={w_ratio}"
+        );
+    }
+
+    #[test]
+    fn sub_octave_minus_one_vs_minus_two() {
+        let mut eng1 = SynthEngine::new(48_000.0);
+        let mut eng2 = SynthEngine::new(48_000.0);
+
+        let base = SynthParams {
+            osc1_level: 0.0,
+            osc2_level: 0.0,
+            sub_level: 1.0,
+            noise_level: 0.0,
+            filter_cutoff_hz: 12_000.0,
+            ..SynthParams::default()
+        };
+        eng1.set_params(SynthParams {
+            sub_octave: SubOctave::MinusOne,
+            ..base
+        });
+        eng2.set_params(SynthParams {
+            sub_octave: SubOctave::MinusTwo,
+            ..base
+        });
+
+        eng1.note_on(Some(1), 0, 60, 0.9);
+        eng2.note_on(Some(1), 0, 60, 0.9);
+
+        let mut zc1 = 0usize;
+        let mut zc2 = 0usize;
+        let mut prev1 = 0.0_f32;
+        let mut prev2 = 0.0_f32;
+        for _ in 0..4800 {
+            let (l1, _) = eng1.next_frame();
+            let (l2, _) = eng2.next_frame();
+            assert!(l1.is_finite() && l2.is_finite());
+            if (prev1 <= 0.0 && l1 > 0.0) || (prev1 >= 0.0 && l1 < 0.0) {
+                zc1 += 1;
+            }
+            if (prev2 <= 0.0 && l2 > 0.0) || (prev2 >= 0.0 && l2 < 0.0) {
+                zc2 += 1;
+            }
+            prev1 = l1;
+            prev2 = l2;
+        }
+        assert!(zc1 > 20 && zc2 > 10);
+        assert!(
+            zc1 > zc2 + 10,
+            "expected MinusOne ({zc1} zc) to be ~2x frequency of MinusTwo ({zc2} zc)"
+        );
+    }
+
+    #[test]
+    fn nan_and_inf_params_resilience() {
+        let mut engine = SynthEngine::new(f32::NAN);
+        engine.set_params(SynthParams {
+            osc1_detune_cents: f32::NAN,
+            osc1_pulse_width: f32::INFINITY,
+            osc1_level: f32::NEG_INFINITY,
+            osc2_detune_cents: f32::INFINITY,
+            osc2_pulse_width: f32::NAN,
+            osc2_level: f32::NAN,
+            osc2_hard_sync: true,
+            sub_level: f32::NAN,
+            noise_level: f32::INFINITY,
+            filter_cutoff_hz: f32::NAN,
+            filter_resonance: f32::INFINITY,
+            filter_drive: f32::NAN,
+            master_gain: f32::INFINITY,
+            glide_s: f32::NAN,
+            ..SynthParams::default()
+        });
+        engine.note_on(Some(1), 0, 60, f32::NAN);
+        for _ in 0..512 {
+            let (l, r) = engine.next_frame();
+            assert!(l.is_finite() && r.is_finite());
+        }
+
+        let mut osc = PolyBlepOsc::new();
+        osc.sync_to_wrap(f32::NAN, f32::INFINITY, f32::NAN);
+        let (s, w) = osc.next_sample_with_wrap(Waveform::Saw, f32::NAN, f32::NAN, f32::NAN);
+        assert!(s.is_finite() && w.is_none());
+    }
+
+    #[test]
+    fn consecutive_idle_notes_produce_distinct_noise_and_reset_is_deterministic() {
+        let mut engine = SynthEngine::new(48_000.0);
+        engine.set_params(SynthParams {
+            osc1_level: 0.0,
+            osc2_level: 0.0,
+            sub_level: 0.0,
+            noise_type: NoiseType::Pink,
+            noise_level: 1.0,
+            amp_attack_s: 0.001,
+            amp_release_s: 0.002,
+            filter_cutoff_hz: 16_000.0,
+            ..SynthParams::default()
+        });
+
+        let render_note = |eng: &mut SynthEngine| -> Vec<f32> {
+            eng.note_on(Some(1), 0, 60, 1.0);
+            let mut buf = Vec::with_capacity(256);
+            for _ in 0..256 {
+                buf.push(eng.next_frame().0);
+            }
+            eng.note_off(Some(1), 0, 60);
+            for _ in 0..4800 {
+                let _ = eng.next_frame();
+            }
+            assert_eq!(eng.active_voice_count(), 0);
+            buf
+        };
+
+        let first = render_note(&mut engine);
+        let second = render_note(&mut engine);
+
+        let diff: f32 = first.iter().zip(&second).map(|(a, b)| (a - b).abs()).sum();
+        assert!(
+            diff > 0.1,
+            "consecutive idle-restarted notes produced identical noise (diff={diff})"
+        );
+
+        engine.reset();
+        let after_reset = render_note(&mut engine);
+        let reset_diff: f32 = first
+            .iter()
+            .zip(&after_reset)
+            .map(|(a, b)| (a - b).abs())
+            .sum();
+        assert!(
+            reset_diff < 1.0e-6,
+            "expected deterministic noise after SynthEngine::reset(), got diff={reset_diff}"
+        );
+    }
+
+    #[test]
+    fn unison_single_voice_with_full_spread_remains_centered() {
+        let mut engine = SynthEngine::new(48_000.0);
+        engine.set_params(SynthParams {
+            unison_voices: 1,
+            unison_detune_cents: 45.0,
+            unison_stereo_spread: 1.0,
+            unison_phase_spread: 0.0,
+            noise_level: 0.0,
+            ..SynthParams::default()
+        });
+        engine.note_on(Some(1), 0, 60, 0.9);
+        for _ in 0..1024 {
+            let (l, r) = engine.next_frame();
+            assert!(l.is_finite() && r.is_finite());
+            assert!(
+                (l - r).abs() < 1.0e-6,
+                "single-voice unison should stay centered: l={l}, r={r}"
+            );
+        }
+    }
+
+    #[test]
+    fn unison_multi_voice_stereo_width_and_mono_collapse() {
+        let mut wide = SynthEngine::new(48_000.0);
+        wide.set_params(SynthParams {
+            unison_voices: 7,
+            unison_detune_cents: 25.0,
+            unison_stereo_spread: 0.85,
+            unison_phase_spread: 0.0,
+            noise_level: 0.0,
+            filter_cutoff_hz: 12_000.0,
+            ..SynthParams::default()
+        });
+        wide.note_on(Some(1), 0, 57, 0.9);
+
+        let mut stereo_diff_energy = 0.0_f32;
+        for _ in 0..4096 {
+            let (l, r) = wide.next_frame();
+            assert!(l.is_finite() && r.is_finite());
+            assert!(l.abs() <= 1.0 && r.abs() <= 1.0);
+            let d = l - r;
+            stereo_diff_energy += d * d;
+        }
+        assert!(
+            stereo_diff_energy > 0.5,
+            "expected substantial stereo difference energy, got {stereo_diff_energy}"
+        );
+
+        let mut mono = SynthEngine::new(48_000.0);
+        mono.set_params(SynthParams {
+            unison_voices: 7,
+            unison_detune_cents: 25.0,
+            unison_stereo_spread: 0.0,
+            unison_phase_spread: 0.0,
+            noise_level: 0.0,
+            filter_cutoff_hz: 12_000.0,
+            ..SynthParams::default()
+        });
+        mono.note_on(Some(1), 0, 57, 0.9);
+
+        for _ in 0..2048 {
+            let (l, r) = mono.next_frame();
+            assert!(
+                (l - r).abs() < 1.0e-6,
+                "unison_stereo_spread == 0.0 should collapse to mono: l={l}, r={r}"
+            );
+        }
+    }
+
+    #[test]
+    fn unison_phase_spread_randomizes_attacks_and_resets_deterministically() {
+        let render_attack = |eng: &mut SynthEngine| -> Vec<(f32, f32)> {
+            eng.note_on(Some(1), 0, 60, 1.0);
+            let mut buf = Vec::with_capacity(128);
+            for _ in 0..128 {
+                buf.push(eng.next_frame());
+            }
+            eng.note_off(Some(1), 0, 60);
+            for _ in 0..4800 {
+                let _ = eng.next_frame();
+            }
+            assert_eq!(eng.active_voice_count(), 0);
+            buf
+        };
+
+        // phase_spread == 0.0 -> identical phase-locked attacks
+        let mut locked = SynthEngine::new(48_000.0);
+        locked.set_params(SynthParams {
+            unison_voices: 5,
+            unison_detune_cents: 20.0,
+            unison_stereo_spread: 0.5,
+            unison_phase_spread: 0.0,
+            amp_attack_s: 0.001,
+            amp_release_s: 0.002,
+            noise_level: 0.0,
+            ..SynthParams::default()
+        });
+        let a1 = render_attack(&mut locked);
+        let a2 = render_attack(&mut locked);
+        let locked_diff: f32 = a1
+            .iter()
+            .zip(&a2)
+            .map(|((l1, r1), (l2, r2))| (l1 - l2).abs() + (r1 - r2).abs())
+            .sum();
+        assert!(
+            locked_diff < 1.0e-5,
+            "expected identical phase-locked attacks, got diff={locked_diff}"
+        );
+
+        // phase_spread > 0.0 -> distinct consecutive attacks, deterministic after reset()
+        let mut spread = SynthEngine::new(48_000.0);
+        spread.set_params(SynthParams {
+            unison_voices: 5,
+            unison_detune_cents: 20.0,
+            unison_stereo_spread: 0.5,
+            unison_phase_spread: 1.0,
+            amp_attack_s: 0.001,
+            amp_release_s: 0.002,
+            noise_level: 0.0,
+            ..SynthParams::default()
+        });
+        let s1 = render_attack(&mut spread);
+        let s2 = render_attack(&mut spread);
+        let spread_diff: f32 = s1
+            .iter()
+            .zip(&s2)
+            .map(|((l1, r1), (l2, r2))| (l1 - l2).abs() + (r1 - r2).abs())
+            .sum();
+        assert!(
+            spread_diff > 0.1,
+            "expected distinct attacks with phase spread, got diff={spread_diff}"
+        );
+
+        spread.reset();
+        let s_reset = render_attack(&mut spread);
+        let reset_diff: f32 = s1
+            .iter()
+            .zip(&s_reset)
+            .map(|((l1, r1), (l2, r2))| (l1 - l2).abs() + (r1 - r2).abs())
+            .sum();
+        assert!(
+            reset_diff < 1.0e-5,
+            "expected deterministic attack after SynthEngine::reset(), got diff={reset_diff}"
+        );
+    }
+
+    #[test]
+    fn unison_out_of_range_and_non_finite_params_are_safe() {
+        let mut engine = SynthEngine::new(48_000.0);
+        for voices in [0_u8, 99_u8] {
+            engine.set_params(SynthParams {
+                unison_voices: voices,
+                unison_detune_cents: f32::NAN,
+                unison_stereo_spread: f32::INFINITY,
+                unison_phase_spread: f32::NEG_INFINITY,
+                ..SynthParams::default()
+            });
+            engine.note_on(Some(1), 0, 60, 0.8);
+            for _ in 0..256 {
+                let (l, r) = engine.next_frame();
+                assert!(l.is_finite() && r.is_finite());
+            }
+            engine.choke(Some(1), 0, 60);
+        }
+    }
+
+    #[test]
+    fn triangle_osc_reset_with_phase_stays_bounded_and_finite() {
+        let phases = [
+            0.0,
+            0.125,
+            0.25,
+            0.5,
+            0.75,
+            0.999,
+            -0.37,
+            2.65,
+            -1.0e-10,
+            f32::NAN,
+            f32::INFINITY,
+            f32::NEG_INFINITY,
+        ];
+        for &p in &phases {
+            let mut osc = PolyBlepOsc::new();
+            osc.reset_with_phase(p);
+            for _ in 0..2048 {
+                let s = osc.next_sample(Waveform::Triangle, 440.0, 48_000.0, 0.5);
+                assert!(s.is_finite(), "non-finite triangle sample for phase={p}");
+                assert!(
+                    s.abs() <= 1.25,
+                    "triangle sample out of bounds for phase={p}: {s}"
+                );
+            }
+        }
     }
 }
