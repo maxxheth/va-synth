@@ -1,0 +1,13 @@
+[package]
+name = "synth-core"
+version = "0.1.0"
+edition = "2024"
+description = "Pure Rust, zero-allocation, lock-free Virtual Analog DSP engine"
+
+[dependencies]
+
+[dev-dependencies]
+hound = "3.5"
+
+[lints]
+workspace = true

@@ -1,0 +1,23 @@
+[package]
+name = "synth-plugin"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+crate-type = ["cdylib", "lib"]
+
+[[bin]]
+name = "va-synth"
+path = "src/main.rs"
+required-features = ["standalone"]
+
+[features]
+standalone = ["nice-plug/standalone"]
+
+[dependencies]
+nice-plug = "0.4.2"
+synth-core = { path = "../synth-core" }
+
+[lints]
+workspace = true
