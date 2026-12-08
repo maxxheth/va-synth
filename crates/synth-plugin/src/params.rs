@@ -1,5 +1,8 @@
 use nice_plug::prelude::*;
-use synth_core::{FilterMode, MAX_UNISON_VOICES, NoiseType, SubOctave, SynthParams, Waveform};
+use synth_core::{
+    FilterMode, LfoShape, LfoSyncDiv, MAX_UNISON_VOICES, MOD_MATRIX_SLOTS, ModDest, ModSlot,
+    ModSource, NoiseType, SubOctave, SynthParams, Waveform,
+};
 
 /// CLAP polyphonic modulation ID for filter cutoff.
 pub const POLY_MOD_ID_CUTOFF: u32 = 1;
@@ -81,6 +84,152 @@ impl From<PluginSubOctave> for SubOctave {
         match value {
             PluginSubOctave::MinusOne => Self::MinusOne,
             PluginSubOctave::MinusTwo => Self::MinusTwo,
+        }
+    }
+}
+
+#[derive(Enum, Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PluginLfoShape {
+    #[name = "Sine"]
+    Sine,
+    #[name = "Triangle"]
+    Triangle,
+    #[name = "Saw Up"]
+    SawUp,
+    #[name = "Saw Down"]
+    SawDown,
+    #[name = "Square"]
+    Square,
+    #[name = "S&H"]
+    SampleAndHold,
+}
+
+impl From<PluginLfoShape> for LfoShape {
+    fn from(value: PluginLfoShape) -> Self {
+        match value {
+            PluginLfoShape::Sine => Self::Sine,
+            PluginLfoShape::Triangle => Self::Triangle,
+            PluginLfoShape::SawUp => Self::SawUp,
+            PluginLfoShape::SawDown => Self::SawDown,
+            PluginLfoShape::Square => Self::Square,
+            PluginLfoShape::SampleAndHold => Self::SampleAndHold,
+        }
+    }
+}
+
+#[derive(Enum, Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PluginLfoSyncDiv {
+    #[name = "1/1"]
+    Whole,
+    #[name = "1/2"]
+    Half,
+    #[name = "1/4"]
+    Quarter,
+    #[name = "1/8"]
+    Eighth,
+    #[name = "1/8."]
+    EighthDotted,
+    #[name = "1/8T"]
+    EighthTriplet,
+    #[name = "1/16"]
+    Sixteenth,
+    #[name = "1/16T"]
+    SixteenthTriplet,
+}
+
+impl From<PluginLfoSyncDiv> for LfoSyncDiv {
+    fn from(value: PluginLfoSyncDiv) -> Self {
+        match value {
+            PluginLfoSyncDiv::Whole => Self::Whole,
+            PluginLfoSyncDiv::Half => Self::Half,
+            PluginLfoSyncDiv::Quarter => Self::Quarter,
+            PluginLfoSyncDiv::Eighth => Self::Eighth,
+            PluginLfoSyncDiv::EighthDotted => Self::EighthDotted,
+            PluginLfoSyncDiv::EighthTriplet => Self::EighthTriplet,
+            PluginLfoSyncDiv::Sixteenth => Self::Sixteenth,
+            PluginLfoSyncDiv::SixteenthTriplet => Self::SixteenthTriplet,
+        }
+    }
+}
+
+#[derive(Enum, Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PluginModSource {
+    #[name = "Off"]
+    None,
+    #[name = "LFO 1"]
+    Lfo1,
+    #[name = "LFO 2"]
+    Lfo2,
+    #[name = "Aux Env"]
+    AuxEnv,
+    #[name = "Filter Env"]
+    FilterEnv,
+    #[name = "Velocity"]
+    Velocity,
+    #[name = "Poly AT"]
+    PolyAftertouch,
+    #[name = "Chan AT"]
+    ChannelAftertouch,
+    #[name = "Mod Wheel"]
+    ModWheel,
+    #[name = "Poly Timbre"]
+    PolyTimbre,
+}
+
+impl From<PluginModSource> for ModSource {
+    fn from(value: PluginModSource) -> Self {
+        match value {
+            PluginModSource::None => Self::None,
+            PluginModSource::Lfo1 => Self::Lfo1,
+            PluginModSource::Lfo2 => Self::Lfo2,
+            PluginModSource::AuxEnv => Self::AuxEnv,
+            PluginModSource::FilterEnv => Self::FilterEnv,
+            PluginModSource::Velocity => Self::Velocity,
+            PluginModSource::PolyAftertouch => Self::PolyAftertouch,
+            PluginModSource::ChannelAftertouch => Self::ChannelAftertouch,
+            PluginModSource::ModWheel => Self::ModWheel,
+            PluginModSource::PolyTimbre => Self::PolyTimbre,
+        }
+    }
+}
+
+#[derive(Enum, Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PluginModDest {
+    #[name = "Off"]
+    None,
+    #[name = "Pitch"]
+    Pitch,
+    #[name = "Osc 1 Pitch"]
+    Osc1Pitch,
+    #[name = "Osc 2 Pitch"]
+    Osc2Pitch,
+    #[name = "Pulse Width"]
+    PulseWidth,
+    #[name = "Osc Mix"]
+    OscMix,
+    #[name = "Filter Cutoff"]
+    FilterCutoff,
+    #[name = "Filter Res"]
+    FilterResonance,
+    #[name = "Amp"]
+    Amp,
+    #[name = "Pan"]
+    Pan,
+}
+
+impl From<PluginModDest> for ModDest {
+    fn from(value: PluginModDest) -> Self {
+        match value {
+            PluginModDest::None => Self::None,
+            PluginModDest::Pitch => Self::Pitch,
+            PluginModDest::Osc1Pitch => Self::Osc1Pitch,
+            PluginModDest::Osc2Pitch => Self::Osc2Pitch,
+            PluginModDest::PulseWidth => Self::PulseWidth,
+            PluginModDest::OscMix => Self::OscMix,
+            PluginModDest::FilterCutoff => Self::FilterCutoff,
+            PluginModDest::FilterResonance => Self::FilterResonance,
+            PluginModDest::Amp => Self::Amp,
+            PluginModDest::Pan => Self::Pan,
         }
     }
 }
@@ -197,6 +346,96 @@ pub struct VaSynthParams {
 
     #[id = "uni_phase"]
     pub unison_phase_spread: FloatParam,
+
+    #[id = "lfo1_shape"]
+    pub lfo1_shape: EnumParam<PluginLfoShape>,
+
+    #[id = "lfo1_rate"]
+    pub lfo1_rate_hz: FloatParam,
+
+    #[id = "lfo1_sync"]
+    pub lfo1_tempo_sync: BoolParam,
+
+    #[id = "lfo1_div"]
+    pub lfo1_sync_div: EnumParam<PluginLfoSyncDiv>,
+
+    #[id = "lfo2_shape"]
+    pub lfo2_shape: EnumParam<PluginLfoShape>,
+
+    #[id = "lfo2_rate"]
+    pub lfo2_rate_hz: FloatParam,
+
+    #[id = "lfo2_sync"]
+    pub lfo2_tempo_sync: BoolParam,
+
+    #[id = "lfo2_div"]
+    pub lfo2_sync_div: EnumParam<PluginLfoSyncDiv>,
+
+    #[id = "aux_attack"]
+    pub aux_attack_s: FloatParam,
+
+    #[id = "aux_decay"]
+    pub aux_decay_s: FloatParam,
+
+    #[id = "aux_sustain"]
+    pub aux_sustain: FloatParam,
+
+    #[id = "aux_release"]
+    pub aux_release_s: FloatParam,
+
+    #[id = "mod1_src"]
+    pub mod1_src: EnumParam<PluginModSource>,
+
+    #[id = "mod1_dst"]
+    pub mod1_dst: EnumParam<PluginModDest>,
+
+    #[id = "mod1_amt"]
+    pub mod1_amt: FloatParam,
+
+    #[id = "mod2_src"]
+    pub mod2_src: EnumParam<PluginModSource>,
+
+    #[id = "mod2_dst"]
+    pub mod2_dst: EnumParam<PluginModDest>,
+
+    #[id = "mod2_amt"]
+    pub mod2_amt: FloatParam,
+
+    #[id = "mod3_src"]
+    pub mod3_src: EnumParam<PluginModSource>,
+
+    #[id = "mod3_dst"]
+    pub mod3_dst: EnumParam<PluginModDest>,
+
+    #[id = "mod3_amt"]
+    pub mod3_amt: FloatParam,
+
+    #[id = "mod4_src"]
+    pub mod4_src: EnumParam<PluginModSource>,
+
+    #[id = "mod4_dst"]
+    pub mod4_dst: EnumParam<PluginModDest>,
+
+    #[id = "mod4_amt"]
+    pub mod4_amt: FloatParam,
+
+    #[id = "mod5_src"]
+    pub mod5_src: EnumParam<PluginModSource>,
+
+    #[id = "mod5_dst"]
+    pub mod5_dst: EnumParam<PluginModDest>,
+
+    #[id = "mod5_amt"]
+    pub mod5_amt: FloatParam,
+
+    #[id = "mod6_src"]
+    pub mod6_src: EnumParam<PluginModSource>,
+
+    #[id = "mod6_dst"]
+    pub mod6_dst: EnumParam<PluginModDest>,
+
+    #[id = "mod6_amt"]
+    pub mod6_amt: FloatParam,
 }
 
 fn time_param(name: &str, default_s: f32, min_s: f32, max_s: f32) -> FloatParam {
@@ -266,6 +505,48 @@ fn semitone_param(name: &str, default: i8) -> IntParam {
         IntRange::Linear { min: -12, max: 12 },
     )
     .with_unit(" st")
+}
+
+fn lfo_rate_param(name: &str, default_hz: f32) -> FloatParam {
+    FloatParam::new(
+        name,
+        default_hz,
+        FloatRange::Skewed {
+            min: 0.05,
+            max: 20.0,
+            factor: FloatRange::skew_factor(-2.0),
+        },
+    )
+    .with_smoother(SmoothingStyle::Logarithmic(10.0))
+    .with_unit(" Hz")
+    .with_value_to_string(formatters::v2s_f32_rounded(2))
+}
+
+fn mod_amount_param(name: &str) -> FloatParam {
+    FloatParam::new(
+        name,
+        0.0,
+        FloatRange::Linear {
+            min: -1.0,
+            max: 1.0,
+        },
+    )
+    .with_smoother(SmoothingStyle::Linear(10.0))
+    .with_unit("%")
+    .with_value_to_string(formatters::v2s_f32_percentage(0))
+    .with_string_to_value(formatters::s2v_f32_percentage())
+}
+
+fn mod_slot(
+    src: &EnumParam<PluginModSource>,
+    dst: &EnumParam<PluginModDest>,
+    amount: f32,
+) -> ModSlot {
+    ModSlot {
+        source: src.value().into(),
+        dest: dst.value().into(),
+        amount,
+    }
 }
 
 impl Default for VaSynthParams {
@@ -396,6 +677,36 @@ impl Default for VaSynthParams {
             .with_value_to_string(formatters::v2s_f32_rounded(1)),
             unison_stereo_spread: level_param("Unison Spread", defaults.unison_stereo_spread),
             unison_phase_spread: level_param("Unison Phase", defaults.unison_phase_spread),
+            lfo1_shape: EnumParam::new("LFO 1 Shape", PluginLfoShape::Sine),
+            lfo1_rate_hz: lfo_rate_param("LFO 1 Rate", defaults.lfo1_rate_hz),
+            lfo1_tempo_sync: BoolParam::new("LFO 1 Sync", defaults.lfo1_tempo_sync),
+            lfo1_sync_div: EnumParam::new("LFO 1 Div", PluginLfoSyncDiv::Quarter),
+            lfo2_shape: EnumParam::new("LFO 2 Shape", PluginLfoShape::Triangle),
+            lfo2_rate_hz: lfo_rate_param("LFO 2 Rate", defaults.lfo2_rate_hz),
+            lfo2_tempo_sync: BoolParam::new("LFO 2 Sync", defaults.lfo2_tempo_sync),
+            lfo2_sync_div: EnumParam::new("LFO 2 Div", PluginLfoSyncDiv::Half),
+            aux_attack_s: time_param("Aux Attack", defaults.aux_attack_s, 0.001, 5.0),
+            aux_decay_s: time_param("Aux Decay", defaults.aux_decay_s, 0.001, 5.0),
+            aux_sustain: level_param("Aux Sustain", defaults.aux_sustain),
+            aux_release_s: time_param("Aux Release", defaults.aux_release_s, 0.001, 10.0),
+            mod1_src: EnumParam::new("Mod 1 Source", PluginModSource::None),
+            mod1_dst: EnumParam::new("Mod 1 Dest", PluginModDest::None),
+            mod1_amt: mod_amount_param("Mod 1 Amount"),
+            mod2_src: EnumParam::new("Mod 2 Source", PluginModSource::None),
+            mod2_dst: EnumParam::new("Mod 2 Dest", PluginModDest::None),
+            mod2_amt: mod_amount_param("Mod 2 Amount"),
+            mod3_src: EnumParam::new("Mod 3 Source", PluginModSource::None),
+            mod3_dst: EnumParam::new("Mod 3 Dest", PluginModDest::None),
+            mod3_amt: mod_amount_param("Mod 3 Amount"),
+            mod4_src: EnumParam::new("Mod 4 Source", PluginModSource::None),
+            mod4_dst: EnumParam::new("Mod 4 Dest", PluginModDest::None),
+            mod4_amt: mod_amount_param("Mod 4 Amount"),
+            mod5_src: EnumParam::new("Mod 5 Source", PluginModSource::None),
+            mod5_dst: EnumParam::new("Mod 5 Dest", PluginModDest::None),
+            mod5_amt: mod_amount_param("Mod 5 Amount"),
+            mod6_src: EnumParam::new("Mod 6 Source", PluginModSource::None),
+            mod6_dst: EnumParam::new("Mod 6 Dest", PluginModDest::None),
+            mod6_amt: mod_amount_param("Mod 6 Amount"),
         }
     }
 }
@@ -444,6 +755,19 @@ impl VaSynthParams {
             unison_detune_cents: self.unison_detune_cents.smoothed.next(),
             unison_stereo_spread: self.unison_stereo_spread.smoothed.next(),
             unison_phase_spread: self.unison_phase_spread.smoothed.next(),
+            lfo1_shape: self.lfo1_shape.value().into(),
+            lfo1_rate_hz: self.lfo1_rate_hz.smoothed.next(),
+            lfo1_tempo_sync: self.lfo1_tempo_sync.value(),
+            lfo1_sync_div: self.lfo1_sync_div.value().into(),
+            lfo2_shape: self.lfo2_shape.value().into(),
+            lfo2_rate_hz: self.lfo2_rate_hz.smoothed.next(),
+            lfo2_tempo_sync: self.lfo2_tempo_sync.value(),
+            lfo2_sync_div: self.lfo2_sync_div.value().into(),
+            aux_attack_s: self.aux_attack_s.value(),
+            aux_decay_s: self.aux_decay_s.value(),
+            aux_sustain: self.aux_sustain.smoothed.next(),
+            aux_release_s: self.aux_release_s.value(),
+            mod_slots: self.sample_mod_slots(),
         }
     }
 
@@ -490,6 +814,65 @@ impl VaSynthParams {
             unison_detune_cents: self.unison_detune_cents.value(),
             unison_stereo_spread: self.unison_stereo_spread.value(),
             unison_phase_spread: self.unison_phase_spread.value(),
+            lfo1_shape: self.lfo1_shape.value().into(),
+            lfo1_rate_hz: self.lfo1_rate_hz.value(),
+            lfo1_tempo_sync: self.lfo1_tempo_sync.value(),
+            lfo1_sync_div: self.lfo1_sync_div.value().into(),
+            lfo2_shape: self.lfo2_shape.value().into(),
+            lfo2_rate_hz: self.lfo2_rate_hz.value(),
+            lfo2_tempo_sync: self.lfo2_tempo_sync.value(),
+            lfo2_sync_div: self.lfo2_sync_div.value().into(),
+            aux_attack_s: self.aux_attack_s.value(),
+            aux_decay_s: self.aux_decay_s.value(),
+            aux_sustain: self.aux_sustain.value(),
+            aux_release_s: self.aux_release_s.value(),
+            mod_slots: self.snapshot_mod_slots(),
         }
+    }
+
+    fn sample_mod_slots(&self) -> [ModSlot; MOD_MATRIX_SLOTS] {
+        [
+            mod_slot(
+                &self.mod1_src,
+                &self.mod1_dst,
+                self.mod1_amt.smoothed.next(),
+            ),
+            mod_slot(
+                &self.mod2_src,
+                &self.mod2_dst,
+                self.mod2_amt.smoothed.next(),
+            ),
+            mod_slot(
+                &self.mod3_src,
+                &self.mod3_dst,
+                self.mod3_amt.smoothed.next(),
+            ),
+            mod_slot(
+                &self.mod4_src,
+                &self.mod4_dst,
+                self.mod4_amt.smoothed.next(),
+            ),
+            mod_slot(
+                &self.mod5_src,
+                &self.mod5_dst,
+                self.mod5_amt.smoothed.next(),
+            ),
+            mod_slot(
+                &self.mod6_src,
+                &self.mod6_dst,
+                self.mod6_amt.smoothed.next(),
+            ),
+        ]
+    }
+
+    fn snapshot_mod_slots(&self) -> [ModSlot; MOD_MATRIX_SLOTS] {
+        [
+            mod_slot(&self.mod1_src, &self.mod1_dst, self.mod1_amt.value()),
+            mod_slot(&self.mod2_src, &self.mod2_dst, self.mod2_amt.value()),
+            mod_slot(&self.mod3_src, &self.mod3_dst, self.mod3_amt.value()),
+            mod_slot(&self.mod4_src, &self.mod4_dst, self.mod4_amt.value()),
+            mod_slot(&self.mod5_src, &self.mod5_dst, self.mod5_amt.value()),
+            mod_slot(&self.mod6_src, &self.mod6_dst, self.mod6_amt.value()),
+        ]
     }
 }

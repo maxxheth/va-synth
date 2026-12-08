@@ -2,10 +2,16 @@
 
 pub mod env;
 pub mod filter;
+pub mod lfo;
+pub mod mod_matrix;
 pub mod osc;
 pub mod voice;
 
-use voice::Voice;
+pub use lfo::{Lfo, LfoShape, LfoSyncDiv};
+pub use mod_matrix::{
+    MOD_MATRIX_SLOTS, ModDest, ModInputs, ModOutputs, ModSlot, ModSource, evaluate_mod_matrix,
+};
+use voice::{GlobalModState, Voice};
 
 pub const MAX_VOICES: usize = 16;
 pub const MAX_UNISON_VOICES: usize = 7;
@@ -81,6 +87,19 @@ pub struct SynthParams {
     pub unison_detune_cents: f32,
     pub unison_stereo_spread: f32,
     pub unison_phase_spread: f32,
+    pub lfo1_shape: LfoShape,
+    pub lfo1_rate_hz: f32,
+    pub lfo1_tempo_sync: bool,
+    pub lfo1_sync_div: LfoSyncDiv,
+    pub lfo2_shape: LfoShape,
+    pub lfo2_rate_hz: f32,
+    pub lfo2_tempo_sync: bool,
+    pub lfo2_sync_div: LfoSyncDiv,
+    pub aux_attack_s: f32,
+    pub aux_decay_s: f32,
+    pub aux_sustain: f32,
+    pub aux_release_s: f32,
+    pub mod_slots: [ModSlot; MOD_MATRIX_SLOTS],
 }
 
 impl Default for SynthParams {
@@ -123,6 +142,19 @@ impl Default for SynthParams {
             unison_detune_cents: 15.0,
             unison_stereo_spread: 0.5,
             unison_phase_spread: 0.0,
+            lfo1_shape: LfoShape::Sine,
+            lfo1_rate_hz: 2.0,
+            lfo1_tempo_sync: false,
+            lfo1_sync_div: LfoSyncDiv::Quarter,
+            lfo2_shape: LfoShape::Triangle,
+            lfo2_rate_hz: 0.5,
+            lfo2_tempo_sync: false,
+            lfo2_sync_div: LfoSyncDiv::Half,
+            aux_attack_s: 0.02,
+            aux_decay_s: 0.35,
+            aux_sustain: 0.0,
+            aux_release_s: 0.25,
+            mod_slots: [ModSlot::default(); MOD_MATRIX_SLOTS],
         }
     }
 }
@@ -180,6 +212,11 @@ pub struct SynthEngine {
     sample_rate: f32,
     params: SynthParams,
     voices: [Voice; MAX_VOICES],
+    lfo1: Lfo,
+    lfo2: Lfo,
+    host_bpm: f32,
+    channel_aftertouch: f32,
+    mod_wheel: f32,
     age_counter: u64,
     last_pitch: Option<f32>,
     mono_stack: [MonoHeldNote; MAX_VOICES],
@@ -222,6 +259,11 @@ impl SynthEngine {
             voices: core::array::from_fn(|i| {
                 Voice::with_noise_seed(0x9E37_79B9_u32.wrapping_mul(i as u32 + 1) ^ 0xA5A5_5A5A)
             }),
+            lfo1: Lfo::new(0x1357_9BDF),
+            lfo2: Lfo::new(0x2468_ACE1),
+            host_bpm: 120.0,
+            channel_aftertouch: 0.0,
+            mod_wheel: 0.0,
             age_counter: 0,
             last_pitch: None,
             mono_stack: [MonoHeldNote::EMPTY; MAX_VOICES],
@@ -243,6 +285,10 @@ impl SynthEngine {
         for v in &mut self.voices {
             v.reset();
         }
+        self.lfo1.reset();
+        self.lfo2.reset();
+        self.channel_aftertouch = 0.0;
+        self.mod_wheel = 0.0;
         self.age_counter = 0;
         self.last_pitch = None;
         self.mono_stack_len = 0;
@@ -539,15 +585,104 @@ impl SynthEngine {
         }
     }
 
+    pub fn set_host_bpm(&mut self, bpm: f32) {
+        self.host_bpm = if bpm.is_finite() {
+            bpm.clamp(20.0, 400.0)
+        } else {
+            120.0
+        };
+    }
+
+    pub fn set_channel_aftertouch(&mut self, value: f32) {
+        self.channel_aftertouch = if value.is_finite() {
+            value.clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+    }
+
+    pub fn set_mod_wheel(&mut self, value: f32) {
+        self.mod_wheel = if value.is_finite() {
+            value.clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+    }
+
+    pub fn set_poly_pressure(
+        &mut self,
+        voice_id: Option<i32>,
+        channel: Option<u8>,
+        note: Option<u8>,
+        pressure: f32,
+    ) {
+        let clamped = if pressure.is_finite() {
+            pressure.clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        for v in &mut self.voices {
+            if v.matches_opt(voice_id, channel, note) {
+                v.poly_pressure = clamped;
+            }
+        }
+    }
+
+    pub fn set_poly_timbre(
+        &mut self,
+        voice_id: Option<i32>,
+        channel: Option<u8>,
+        note: Option<u8>,
+        timbre: f32,
+    ) {
+        let clamped = if timbre.is_finite() {
+            timbre.clamp(-1.0, 1.0)
+        } else {
+            0.0
+        };
+        for v in &mut self.voices {
+            if v.matches_opt(voice_id, channel, note) {
+                v.poly_timbre = clamped;
+            }
+        }
+    }
+
     pub fn next_frame(&mut self) -> (f32, f32) {
+        let lfo1 = self.lfo1.next_sample(
+            self.params.lfo1_shape,
+            self.params.lfo1_rate_hz,
+            self.params.lfo1_tempo_sync,
+            self.params.lfo1_sync_div,
+            self.host_bpm,
+            self.sample_rate,
+        );
+        let lfo2 = self.lfo2.next_sample(
+            self.params.lfo2_shape,
+            self.params.lfo2_rate_hz,
+            self.params.lfo2_tempo_sync,
+            self.params.lfo2_sync_div,
+            self.host_bpm,
+            self.sample_rate,
+        );
+        let global_mod = GlobalModState {
+            lfo1,
+            lfo2,
+            channel_aftertouch: self.channel_aftertouch,
+            mod_wheel: self.mod_wheel,
+        };
+
         let mut sum_l = 0.0_f32;
         let mut sum_r = 0.0_f32;
 
         for i in 0..MAX_VOICES {
             if self.voices[i].is_active() {
                 let mut just_finished = false;
-                let (l, r) =
-                    self.voices[i].next_frame(&self.params, self.sample_rate, &mut just_finished);
+                let (l, r) = self.voices[i].next_frame(
+                    &self.params,
+                    self.sample_rate,
+                    global_mod,
+                    &mut just_finished,
+                );
                 sum_l += l;
                 sum_r += r;
                 if just_finished {
@@ -1370,6 +1505,306 @@ mod tests {
                     "triangle sample out of bounds for phase={p}: {s}"
                 );
             }
+        }
+    }
+
+    #[test]
+    fn lfo_all_shapes_finite_bounded_and_sh_deterministic() {
+        let sr = 48_000.0;
+        let shapes = [
+            LfoShape::Sine,
+            LfoShape::Triangle,
+            LfoShape::SawUp,
+            LfoShape::SawDown,
+            LfoShape::Square,
+            LfoShape::SampleAndHold,
+        ];
+        for shape in shapes {
+            let mut lfo = Lfo::new(0x1234_5678);
+            let mut min_v = f32::INFINITY;
+            let mut max_v = f32::NEG_INFINITY;
+            for _ in 0..48_000 {
+                let s = lfo.next_sample(shape, 20.0, false, LfoSyncDiv::Quarter, 120.0, sr);
+                assert!(s.is_finite(), "non-finite LFO sample for {shape:?}");
+                assert!(
+                    (-1.0..=1.0).contains(&s),
+                    "LFO sample out of [-1, 1] for {shape:?}: {s}"
+                );
+                min_v = min_v.min(s);
+                max_v = max_v.max(s);
+            }
+            assert!(
+                min_v < -0.5 && max_v > 0.5,
+                "LFO {shape:?} did not span bipolar range: [{min_v}, {max_v}]"
+            );
+        }
+
+        // SampleAndHold: non-zero initial value, steps on wrap, deterministic reset
+        let mut sh = Lfo::new(0xDEAD_BEEF);
+        let first = sh.next_sample(
+            LfoShape::SampleAndHold,
+            10.0,
+            false,
+            LfoSyncDiv::Quarter,
+            120.0,
+            sr,
+        );
+        assert!(first != 0.0 && (-1.0..=1.0).contains(&first));
+        let mut seq1 = [0.0_f32; 10_000];
+        seq1[0] = first;
+        for slot in seq1.iter_mut().skip(1) {
+            *slot = sh.next_sample(
+                LfoShape::SampleAndHold,
+                10.0,
+                false,
+                LfoSyncDiv::Quarter,
+                120.0,
+                sr,
+            );
+        }
+        // Should have multiple distinct stepped values over ~2 cycles
+        let changes = seq1
+            .windows(2)
+            .filter(|w| (w[0] - w[1]).abs() > 1.0e-6)
+            .count();
+        assert!(changes >= 2, "expected S&H steps on wrap, got {changes}");
+
+        sh.reset();
+        for (i, &expected) in seq1.iter().enumerate() {
+            let got = sh.next_sample(
+                LfoShape::SampleAndHold,
+                10.0,
+                false,
+                LfoSyncDiv::Quarter,
+                120.0,
+                sr,
+            );
+            assert_eq!(got, expected, "S&H mismatch after reset at sample {i}");
+        }
+    }
+
+    #[test]
+    fn lfo_tempo_sync_accuracy() {
+        let sr = 48_000.0;
+        // 120 BPM Quarter = 2.0 Hz (2 cycles in 1s, with tiny f32 phase tolerance).
+        let mut lfo_q = Lfo::new(1);
+        let mut wraps_q = 0_usize;
+        let mut prev =
+            lfo_q.next_sample(LfoShape::SawUp, 99.0, true, LfoSyncDiv::Quarter, 120.0, sr);
+        for _ in 1..=48_010 {
+            let cur =
+                lfo_q.next_sample(LfoShape::SawUp, 99.0, true, LfoSyncDiv::Quarter, 120.0, sr);
+            if cur < prev {
+                wraps_q += 1;
+            }
+            prev = cur;
+        }
+        assert_eq!(wraps_q, 2, "expected 2 cycles/sec at 120 BPM Quarter");
+
+        // 120 BPM Eighth = 4.0 Hz (4 cycles in 1s, with tiny f32 phase tolerance).
+        let mut lfo_e = Lfo::new(1);
+        let mut wraps_e = 0_usize;
+        let mut prev_e =
+            lfo_e.next_sample(LfoShape::SawUp, 99.0, true, LfoSyncDiv::Eighth, 120.0, sr);
+        for _ in 1..=48_010 {
+            let cur = lfo_e.next_sample(LfoShape::SawUp, 99.0, true, LfoSyncDiv::Eighth, 120.0, sr);
+            if cur < prev_e {
+                wraps_e += 1;
+            }
+            prev_e = cur;
+        }
+        assert_eq!(wraps_e, 4, "expected 4 cycles/sec at 120 BPM Eighth");
+    }
+
+    #[test]
+    fn mod_matrix_scaling_and_nan_resilience() {
+        let mut slots = [ModSlot::default(); MOD_MATRIX_SLOTS];
+        slots[0] = ModSlot {
+            source: ModSource::Lfo1,
+            dest: ModDest::FilterCutoff,
+            amount: 0.5,
+        };
+        slots[1] = ModSlot {
+            source: ModSource::AuxEnv,
+            dest: ModDest::Pitch,
+            amount: 2.0, // clamped to 1.0
+        };
+        slots[2] = ModSlot {
+            source: ModSource::ModWheel,
+            dest: ModDest::FilterResonance,
+            amount: f32::NAN, // sanitized to 0.0
+        };
+        slots[3] = ModSlot {
+            source: ModSource::PolyTimbre,
+            dest: ModDest::PulseWidth,
+            amount: 1.0,
+        };
+        let inputs = ModInputs {
+            lfo1: 1.0,
+            aux_env: 0.5,
+            mod_wheel: 1.0,
+            poly_timbre: -1.0,
+            ..ModInputs::default()
+        };
+        let out = evaluate_mod_matrix(&slots, &inputs);
+        assert!((out.cutoff_octaves - 2.0).abs() < 1.0e-6);
+        assert!((out.pitch_semitones - 6.0).abs() < 1.0e-6);
+        assert_eq!(out.resonance, 0.0);
+        assert!((out.pulse_width + 0.45).abs() < 1.0e-6);
+    }
+
+    #[test]
+    fn mod_matrix_engine_routings_and_zero_parity() {
+        let sr = 48_000.0;
+        let base_params = SynthParams {
+            osc1_waveform: Waveform::Pulse,
+            osc2_waveform: Waveform::Saw,
+            filter_cutoff_hz: 1200.0,
+            filter_resonance: 0.3,
+            amp_attack_s: 0.002,
+            amp_sustain: 0.8,
+            ..SynthParams::default()
+        };
+
+        let render_n = |params: SynthParams, setup: &dyn Fn(&mut SynthEngine)| -> Vec<(f32, f32)> {
+            let mut engine = SynthEngine::new(sr);
+            engine.set_params(params);
+            engine.note_on(Some(1), 0, 60, 0.85);
+            setup(&mut engine);
+            (0..2048).map(|_| engine.next_frame()).collect()
+        };
+
+        // Zero-mod-matrix parity: None/None/0.0 must match default
+        let baseline = render_n(base_params, &|_| {});
+        let mut inactive_params = base_params;
+        inactive_params.mod_slots[0] = ModSlot {
+            source: ModSource::Lfo1,
+            dest: ModDest::FilterCutoff,
+            amount: 0.0,
+        };
+        inactive_params.mod_slots[1] = ModSlot {
+            source: ModSource::None,
+            dest: ModDest::Pan,
+            amount: 1.0,
+        };
+        inactive_params.mod_slots[2] = ModSlot {
+            source: ModSource::AuxEnv,
+            dest: ModDest::None,
+            amount: 1.0,
+        };
+        let inactive = render_n(inactive_params, &|e| {
+            e.set_channel_aftertouch(0.7);
+            e.set_mod_wheel(0.9);
+            e.set_poly_pressure(Some(1), None, None, 0.8);
+            e.set_poly_timbre(Some(1), None, None, -0.5);
+        });
+        assert_eq!(baseline, inactive, "inactive mod matrix altered audio");
+
+        // Test each routing category produces a clear, finite difference from baseline
+        type SetupFn = dyn Fn(&mut SynthEngine);
+        let cases: &[(&str, ModSlot, &SetupFn)] = &[
+            (
+                "Lfo1->FilterCutoff",
+                ModSlot {
+                    source: ModSource::Lfo1,
+                    dest: ModDest::FilterCutoff,
+                    amount: 0.8,
+                },
+                &|_| {},
+            ),
+            (
+                "Lfo2->Pan",
+                ModSlot {
+                    source: ModSource::Lfo2,
+                    dest: ModDest::Pan,
+                    amount: 1.0,
+                },
+                &|_| {},
+            ),
+            (
+                "AuxEnv->Osc2Pitch",
+                ModSlot {
+                    source: ModSource::AuxEnv,
+                    dest: ModDest::Osc2Pitch,
+                    amount: 0.5,
+                },
+                &|_| {},
+            ),
+            (
+                "AuxEnv->PulseWidth",
+                ModSlot {
+                    source: ModSource::AuxEnv,
+                    dest: ModDest::PulseWidth,
+                    amount: 0.8,
+                },
+                &|_| {},
+            ),
+            (
+                "Velocity->Amp",
+                ModSlot {
+                    source: ModSource::Velocity,
+                    dest: ModDest::Amp,
+                    amount: 0.9,
+                },
+                &|_| {},
+            ),
+            (
+                "PolyAftertouch->FilterCutoff",
+                ModSlot {
+                    source: ModSource::PolyAftertouch,
+                    dest: ModDest::FilterCutoff,
+                    amount: 0.9,
+                },
+                &|e| e.set_poly_pressure(Some(1), None, None, 0.9),
+            ),
+            (
+                "ChannelAftertouch->FilterResonance",
+                ModSlot {
+                    source: ModSource::ChannelAftertouch,
+                    dest: ModDest::FilterResonance,
+                    amount: 0.9,
+                },
+                &|e| e.set_channel_aftertouch(0.9),
+            ),
+            (
+                "ModWheel->OscMix",
+                ModSlot {
+                    source: ModSource::ModWheel,
+                    dest: ModDest::OscMix,
+                    amount: 0.8,
+                },
+                &|e| e.set_mod_wheel(0.8),
+            ),
+            (
+                "PolyTimbre->FilterCutoff",
+                ModSlot {
+                    source: ModSource::PolyTimbre,
+                    dest: ModDest::FilterCutoff,
+                    amount: 0.9,
+                },
+                &|e| e.set_poly_timbre(Some(1), None, None, 0.8),
+            ),
+        ];
+
+        for &(label, slot, setup) in cases {
+            let mut p = base_params;
+            p.lfo1_rate_hz = 12.0;
+            p.lfo2_rate_hz = 15.0;
+            p.mod_slots[0] = slot;
+            let out = render_n(p, setup);
+            let diff: f32 = out
+                .iter()
+                .zip(&baseline)
+                .map(|((l1, r1), (l2, r2))| (l1 - l2).abs() + (r1 - r2).abs())
+                .sum();
+            assert!(
+                out.iter().all(|(l, r)| l.is_finite() && r.is_finite()),
+                "non-finite output for {label}"
+            );
+            assert!(
+                diff > 0.5,
+                "routing {label} had negligible effect: diff={diff}"
+            );
         }
     }
 }

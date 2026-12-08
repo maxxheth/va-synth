@@ -1,8 +1,8 @@
 use std::io::Cursor;
 
 use synth_core::{
-    FilterMode, NoiseType, PolyModOffsets, SubOctave, SynthEngine, SynthParams, TerminatedVoice,
-    Waveform,
+    FilterMode, LfoShape, LfoSyncDiv, ModDest, ModSlot, ModSource, NoiseType, PolyModOffsets,
+    SubOctave, SynthEngine, SynthParams, TerminatedVoice, Waveform,
 };
 
 #[test]
@@ -302,6 +302,112 @@ fn render_supersaw_unison_stereo_to_wav() -> Result<(), Box<dyn std::error::Erro
         writer.finalize()?;
     }
 
+    wav_bytes.set_position(0);
+    let mut reader = hound::WavReader::new(&mut wav_bytes)?;
+    let samples: Vec<f32> = reader.samples::<f32>().collect::<Result<Vec<_>, _>>()?;
+    assert_eq!(samples.len(), total_samples * 2);
+
+    let peak = samples.iter().fold(0.0_f32, |acc, &x| acc.max(x.abs()));
+    let rms = (samples.iter().map(|&x| x * x).sum::<f32>() / samples.len() as f32).sqrt();
+    assert!(peak > 0.05 && peak <= 1.0, "unexpected peak {peak}");
+    assert!(rms > 0.01, "rendered audio is too quiet (rms={rms})");
+    Ok(())
+}
+
+#[test]
+fn render_mod_matrix_tempo_lfo_aux_env_and_aftertouch_to_wav()
+-> Result<(), Box<dyn std::error::Error>> {
+    let sample_rate = 48_000.0_f32;
+    let mut engine = SynthEngine::new(sample_rate);
+    engine.set_host_bpm(132.0);
+
+    let mut params = SynthParams {
+        osc1_waveform: Waveform::Saw,
+        osc2_waveform: Waveform::Pulse,
+        osc2_pulse_width: 0.35,
+        filter_mode: FilterMode::LowPass,
+        filter_cutoff_hz: 1100.0,
+        filter_resonance: 0.3,
+        lfo1_shape: LfoShape::Sine,
+        lfo1_tempo_sync: true,
+        lfo1_sync_div: LfoSyncDiv::Eighth,
+        lfo2_shape: LfoShape::Triangle,
+        lfo2_rate_hz: 3.0,
+        aux_attack_s: 0.01,
+        aux_decay_s: 0.25,
+        aux_sustain: 0.2,
+        aux_release_s: 0.15,
+        amp_attack_s: 0.005,
+        amp_decay_s: 0.2,
+        amp_sustain: 0.8,
+        amp_release_s: 0.08,
+        master_gain: 0.55,
+        ..SynthParams::default()
+    };
+    params.mod_slots[0] = ModSlot {
+        source: ModSource::Lfo1,
+        dest: ModDest::FilterCutoff,
+        amount: 0.65,
+    };
+    params.mod_slots[1] = ModSlot {
+        source: ModSource::Lfo2,
+        dest: ModDest::Pan,
+        amount: 0.75,
+    };
+    params.mod_slots[2] = ModSlot {
+        source: ModSource::AuxEnv,
+        dest: ModDest::Pitch,
+        amount: 0.25,
+    };
+    params.mod_slots[3] = ModSlot {
+        source: ModSource::PolyAftertouch,
+        dest: ModDest::FilterResonance,
+        amount: 0.6,
+    };
+    engine.set_params(params);
+
+    engine.note_on(Some(101), 0, 57, 0.9);
+    engine.note_on(Some(102), 0, 64, 0.85);
+
+    let total_samples = 48_000;
+    let note_off_sample = 24_000;
+    let mut rendered_l = Vec::with_capacity(total_samples);
+    let mut rendered_r = Vec::with_capacity(total_samples);
+
+    for i in 0..total_samples {
+        let t = i as f32 / sample_rate;
+        engine.set_poly_pressure(Some(101), None, None, (t * 2.0).min(1.0));
+        if i == note_off_sample {
+            engine.note_off(Some(101), 0, 57);
+            engine.note_off(Some(102), 0, 64);
+        }
+        let (l, r) = engine.next_frame();
+        assert!(l.is_finite() && r.is_finite(), "non-finite sample at {i}");
+        assert!(
+            l.abs() <= 1.0 && r.abs() <= 1.0,
+            "sample exceeded [-1.0, 1.0] at {i}: ({l}, {r})"
+        );
+        rendered_l.push(l);
+        rendered_r.push(r);
+    }
+
+    assert_eq!(engine.active_voice_count(), 0);
+
+    let spec = hound::WavSpec {
+        channels: 2,
+        sample_rate: 48_000,
+        bits_per_sample: 32,
+        sample_format: hound::SampleFormat::Float,
+    };
+    let mut wav_bytes = Cursor::new(Vec::new());
+    {
+        let mut writer = hound::WavWriter::new(&mut wav_bytes, spec)?;
+        for (&l, &r) in rendered_l.iter().zip(rendered_r.iter()) {
+            writer.write_sample(l)?;
+            writer.write_sample(r)?;
+        }
+        writer.finalize()?;
+    }
     wav_bytes.set_position(0);
     let mut reader = hound::WavReader::new(&mut wav_bytes)?;
     let samples: Vec<f32> = reader.samples::<f32>().collect::<Result<Vec<_>, _>>()?;

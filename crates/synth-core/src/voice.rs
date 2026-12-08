@@ -2,8 +2,17 @@ use core::f32::consts::{FRAC_PI_4, SQRT_2};
 
 use crate::env::AdsrEnv;
 use crate::filter::ZdfSvf;
+use crate::mod_matrix::{ModInputs, evaluate_mod_matrix};
 use crate::osc::{NoiseGen, PolyBlepOsc};
 use crate::{MAX_UNISON_VOICES, PolyModOffsets, SubOctave, SynthParams, TerminatedVoice, Waveform};
+
+#[derive(Debug, Clone, Copy, Default)]
+pub struct GlobalModState {
+    pub lfo1: f32,
+    pub lfo2: f32,
+    pub channel_aftertouch: f32,
+    pub mod_wheel: f32,
+}
 
 #[inline]
 fn compute_osc_freq(
@@ -68,11 +77,14 @@ pub struct Voice {
     phase_rng_state: u32,
     pub amp_env: AdsrEnv,
     pub filter_env: AdsrEnv,
+    pub aux_env: AdsrEnv,
 
     pub poly_mod: PolyModOffsets,
     pub poly_tuning_semitones: f32,
     pub poly_gain: f32,
     pub poly_pan: f32,
+    pub poly_pressure: f32,
+    pub poly_timbre: f32,
 }
 
 impl Default for Voice {
@@ -110,6 +122,7 @@ impl Voice {
             phase_rng_state: phase_seed,
             amp_env: AdsrEnv::new(),
             filter_env: AdsrEnv::new(),
+            aux_env: AdsrEnv::new(),
             poly_mod: PolyModOffsets {
                 pitch_semitones: 0.0,
                 cutoff_octaves: 0.0,
@@ -119,6 +132,8 @@ impl Voice {
             poly_tuning_semitones: 0.0,
             poly_gain: 1.0,
             poly_pan: 0.0,
+            poly_pressure: 0.0,
+            poly_timbre: 0.0,
         }
     }
 
@@ -156,6 +171,7 @@ impl Voice {
         self.phase_rng_state = self.phase_rng_seed;
         self.amp_env.reset();
         self.filter_env.reset();
+        self.aux_env.reset();
         self.reset_poly_mod();
     }
 
@@ -164,6 +180,8 @@ impl Voice {
         self.poly_tuning_semitones = 0.0;
         self.poly_gain = 1.0;
         self.poly_pan = 0.0;
+        self.poly_pressure = 0.0;
+        self.poly_timbre = 0.0;
     }
 
     #[inline]
@@ -265,11 +283,13 @@ impl Voice {
             }
             self.amp_env.trigger(was_idle);
             self.filter_env.trigger(was_idle);
+            self.aux_env.trigger(was_idle);
         } else {
             // Legato glide: preserve oscillator/filter state and smoothly re-enter attack if needed.
             if self.amp_env.is_idle() {
                 self.amp_env.trigger(true);
                 self.filter_env.trigger(true);
+                self.aux_env.trigger(true);
             }
         }
         self.reset_poly_mod();
@@ -279,27 +299,60 @@ impl Voice {
         self.held = false;
         self.amp_env.release();
         self.filter_env.release();
+        self.aux_env.release();
     }
 
     pub fn choke(&mut self) {
         self.held = false;
         self.amp_env.force_idle();
         self.filter_env.force_idle();
+        self.aux_env.force_idle();
     }
 
-    /// Render one stereo sample. Returns `Some((l, r))` if active, or `None` if idle.
+    /// Render one stereo sample.
     /// Sets `just_finished` to true on the sample where the voice transitions to idle.
     #[inline]
     pub fn next_frame(
         &mut self,
         params: &SynthParams,
         sample_rate: f32,
+        global_mod: GlobalModState,
         just_finished: &mut bool,
     ) -> (f32, f32) {
         *just_finished = false;
         if self.amp_env.is_idle() {
             return (0.0, 0.0);
         }
+
+        // Step filter and aux envelopes first so both are available in the mod matrix on this sample.
+        let f_env = self.filter_env.next_sample(
+            params.filter_attack_s,
+            params.filter_decay_s,
+            params.filter_sustain,
+            params.filter_release_s,
+            sample_rate,
+        );
+        let aux_env = self.aux_env.next_sample(
+            params.aux_attack_s,
+            params.aux_decay_s,
+            params.aux_sustain,
+            params.aux_release_s,
+            sample_rate,
+        );
+        let mod_out = evaluate_mod_matrix(
+            &params.mod_slots,
+            &ModInputs {
+                lfo1: global_mod.lfo1,
+                lfo2: global_mod.lfo2,
+                aux_env,
+                filter_env: f_env,
+                velocity: self.velocity,
+                poly_aftertouch: self.poly_pressure,
+                channel_aftertouch: global_mod.channel_aftertouch,
+                mod_wheel: global_mod.mod_wheel,
+                poly_timbre: self.poly_timbre,
+            },
+        );
 
         // Smooth glide / portamento in pitch space
         let glide_s = if params.glide_s.is_finite() {
@@ -325,14 +378,19 @@ impl Voice {
             0.0
         };
 
-        let total_note = (self.current_pitch + pitch_offset).clamp(-24.0, 150.0);
+        let total_note =
+            (self.current_pitch + pitch_offset + mod_out.pitch_semitones).clamp(-24.0, 150.0);
+        let osc1_note = (total_note + mod_out.osc1_pitch_semitones).clamp(-24.0, 150.0);
+        let osc2_note = (total_note + mod_out.osc2_pitch_semitones).clamp(-24.0, 150.0);
         let base_freq = 440.0 * 2.0_f32.powf((total_note - 69.0) / 12.0);
 
-        let osc1_pw = sanitize_pw(params.osc1_pulse_width);
-        let osc2_pw = sanitize_pw(params.osc2_pulse_width);
+        let osc1_pw =
+            (sanitize_pw(params.osc1_pulse_width) + mod_out.pulse_width).clamp(0.05, 0.95);
+        let osc2_pw =
+            (sanitize_pw(params.osc2_pulse_width) + mod_out.pulse_width).clamp(0.05, 0.95);
 
-        let osc1_level = sanitize_level(params.osc1_level);
-        let osc2_level = sanitize_level(params.osc2_level);
+        let osc1_level = (sanitize_level(params.osc1_level) - mod_out.osc_mix).clamp(0.0, 1.0);
+        let osc2_level = (sanitize_level(params.osc2_level) + mod_out.osc_mix).clamp(0.0, 1.0);
         let sub_level = sanitize_level(params.sub_level);
         let noise_level = sanitize_level(params.noise_level);
 
@@ -360,14 +418,14 @@ impl Voice {
             };
             let detune_k = pos * uni_detune;
             let osc1_freq = compute_osc_freq(
-                total_note,
+                osc1_note,
                 params.osc1_octave,
                 params.osc1_semitones,
                 params.osc1_detune_cents,
                 detune_k,
             );
             let osc2_freq = compute_osc_freq(
-                total_note,
+                osc2_note,
                 params.osc2_octave,
                 params.osc2_semitones,
                 params.osc2_detune_cents,
@@ -420,13 +478,6 @@ impl Voice {
         osc_mix_l += center_extra;
         osc_mix_r += center_extra;
 
-        let f_env = self.filter_env.next_sample(
-            params.filter_attack_s,
-            params.filter_decay_s,
-            params.filter_sustain,
-            params.filter_release_s,
-            sample_rate,
-        );
         let env_amt = if params.filter_env_amount.is_finite() {
             params.filter_env_amount.clamp(-1.0, 1.0)
         } else {
@@ -437,19 +488,26 @@ impl Voice {
         } else {
             0.0
         };
-        let total_octaves = (env_amt * 4.0 * f_env + cutoff_oct).clamp(-12.0, 12.0);
+        let total_octaves =
+            (env_amt * 4.0 * f_env + cutoff_oct + mod_out.cutoff_octaves).clamp(-12.0, 12.0);
         let base_cutoff = if params.filter_cutoff_hz.is_finite() {
             params.filter_cutoff_hz.clamp(20.0, 20_000.0)
         } else {
             2400.0
         };
         let mod_cutoff = base_cutoff * 2.0_f32.powf(total_octaves);
+        let base_res = if params.filter_resonance.is_finite() {
+            params.filter_resonance.clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        let mod_res = (base_res + mod_out.resonance).clamp(0.0, 1.0);
 
         let filtered_l = self.filter_l.process(
             osc_mix_l,
             params.filter_mode,
             mod_cutoff,
-            params.filter_resonance,
+            mod_res,
             params.filter_drive,
             sample_rate,
         );
@@ -457,7 +515,7 @@ impl Voice {
             osc_mix_r,
             params.filter_mode,
             mod_cutoff,
-            params.filter_resonance,
+            mod_res,
             params.filter_drive,
             sample_rate,
         );
@@ -490,8 +548,9 @@ impl Voice {
         } else {
             1.0
         };
+        let mod_amp = (1.0 + mod_out.amp).clamp(0.0, 2.0);
 
-        let amp_gain = a_env * self.velocity * poly_gain * poly_db_lin;
+        let amp_gain = a_env * self.velocity * poly_gain * poly_db_lin * mod_amp;
 
         let pan = (if self.poly_pan.is_finite() {
             self.poly_pan
@@ -501,8 +560,8 @@ impl Voice {
             self.poly_mod.pan
         } else {
             0.0
-        })
-        .clamp(-1.0, 1.0);
+        } + mod_out.pan)
+            .clamp(-1.0, 1.0);
 
         let angle = (pan + 1.0) * FRAC_PI_4;
         let left = filtered_l * amp_gain * angle.cos();

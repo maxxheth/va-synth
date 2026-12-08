@@ -253,6 +253,40 @@ impl VaSynthPlugin {
                     self.engine.set_poly_pan(id, pan);
                 }
             }
+            NoteEvent::PolyPressure {
+                voice_id,
+                channel,
+                key,
+                pressure,
+                ..
+            } => {
+                self.engine.set_poly_pressure(
+                    voice_id.id(),
+                    channel.number(),
+                    key.number(),
+                    pressure,
+                );
+            }
+            NoteEvent::PolyBrightness {
+                voice_id,
+                channel,
+                key,
+                brightness,
+                ..
+            } => {
+                self.engine.set_poly_timbre(
+                    voice_id.id(),
+                    channel.number(),
+                    key.number(),
+                    brightness,
+                );
+            }
+            NoteEvent::MidiChannelPressure { pressure, .. } => {
+                self.engine.set_channel_aftertouch(pressure);
+            }
+            NoteEvent::MidiCC { cc: 1, value, .. } => {
+                self.engine.set_mod_wheel(value);
+            }
             _ => {}
         }
     }
@@ -271,7 +305,7 @@ impl Plugin for VaSynthPlugin {
         ..AudioIOLayout::const_default()
     }];
 
-    const MIDI_INPUT: MidiConfig = MidiConfig::Basic;
+    const MIDI_INPUT: MidiConfig = MidiConfig::MidiCCs;
     const SAMPLE_ACCURATE_AUTOMATION: bool = true;
 
     type Editor = ();
@@ -316,6 +350,10 @@ impl Plugin for VaSynthPlugin {
         _aux: &mut AuxiliaryBuffers,
         context: &mut impl ProcessContext<Self>,
     ) -> ProcessStatus {
+        if let Some(bpm) = context.transport().tempo {
+            self.engine.set_host_bpm(bpm as f32);
+        }
+
         let num_samples = buffer.samples() as u32;
         let mut next_event = context.next_event();
 
@@ -632,6 +670,149 @@ mod tests {
         assert!(
             (effective_cutoff - unmod_cutoff).abs() < 1.0e-2,
             "expected {unmod_cutoff}, got {effective_cutoff}"
+        );
+    }
+
+    fn init_smoothers(params: &VaSynthParams, sample_rate: f32) {
+        for (_, ptr, _) in params.param_map() {
+            // SAFETY: `params` is alive for the duration of this call in tests.
+            unsafe {
+                ptr._internal_update_smoother(sample_rate, true);
+            }
+        }
+    }
+
+    fn process_block_audio(
+        plugin: &mut VaSynthPlugin,
+        samples: usize,
+        tempo: Option<f64>,
+        events: Vec<PluginNoteEvent<VaSynthPlugin>>,
+    ) -> (Vec<f32>, Vec<f32>) {
+        init_smoothers(&plugin.params, 44_100.0);
+        let mut left = vec![0.0f32; samples];
+        let mut right = vec![0.0f32; samples];
+        let mut buffer = Buffer::default();
+        // SAFETY: `left` and `right` remain valid for the duration of `buffer` within this call.
+        unsafe {
+            buffer.set_slices(samples, |slices| {
+                slices.clear();
+                slices.push(&mut left);
+                slices.push(&mut right);
+            });
+        }
+        let mut aux = AuxiliaryBuffers {
+            inputs: &mut [],
+            outputs: &mut [],
+        };
+        let mut ctx = MockProcessContext::new(events);
+        ctx.transport.tempo = tempo;
+        let _ = plugin.process(&mut buffer, &mut aux, &mut ctx);
+        (left, right)
+    }
+
+    fn set_param<P: Param>(param: &P, value: P::Plain) {
+        let normalized = param.preview_normalized(value);
+        // SAFETY: `param` is alive for the duration of this call in tests.
+        unsafe {
+            param.as_ptr()._internal_set_normalized_value(normalized);
+        }
+    }
+
+    #[test]
+    fn midi_expression_and_tempo_transport_route_through_process() {
+        use params::{PluginModDest, PluginModSource};
+
+        // 1. ModWheel (CC 1) -> Pan = 1.0 shifts audio right; ChannelAftertouch -> Amp boosts gain.
+        let mut plugin = VaSynthPlugin::default();
+        set_param(&plugin.params.mod1_src, PluginModSource::ModWheel);
+        set_param(&plugin.params.mod1_dst, PluginModDest::Pan);
+        set_param(&plugin.params.mod1_amt, 1.0);
+        set_param(&plugin.params.mod2_src, PluginModSource::ChannelAftertouch);
+        set_param(&plugin.params.mod2_dst, PluginModDest::Amp);
+        set_param(&plugin.params.mod2_amt, 0.5);
+        set_param(&plugin.params.mod3_src, PluginModSource::PolyAftertouch);
+        set_param(&plugin.params.mod3_dst, PluginModDest::FilterCutoff);
+        set_param(&plugin.params.mod3_amt, 0.5);
+        set_param(&plugin.params.mod4_src, PluginModSource::PolyTimbre);
+        set_param(&plugin.params.mod4_dst, PluginModDest::OscMix);
+        set_param(&plugin.params.mod4_amt, 0.5);
+        plugin.params.mod1_amt.smoothed.reset(1.0);
+        plugin.params.mod2_amt.smoothed.reset(0.5);
+        plugin.params.mod3_amt.smoothed.reset(0.5);
+        plugin.params.mod4_amt.smoothed.reset(0.5);
+
+        let events = vec![
+            NoteEvent::NoteOn {
+                timing: 0,
+                voice_id: VoiceID::ID(1),
+                channel: Channel::Number(0),
+                key: Key::Number(60),
+                velocity: 0.8,
+            },
+            NoteEvent::MidiCC {
+                timing: 0,
+                channel: 0,
+                cc: 1,
+                value: 1.0,
+            },
+            NoteEvent::MidiChannelPressure {
+                timing: 0,
+                channel: 0,
+                pressure: 0.8,
+            },
+            NoteEvent::PolyPressure {
+                timing: 0,
+                voice_id: VoiceID::ID(1),
+                channel: Channel::Number(0),
+                key: Key::Number(60),
+                pressure: 0.7,
+            },
+            NoteEvent::PolyBrightness {
+                timing: 0,
+                voice_id: VoiceID::ID(1),
+                channel: Channel::Number(0),
+                key: Key::Number(60),
+                brightness: 0.6,
+            },
+        ];
+
+        let (left, right) = process_block_audio(&mut plugin, 256, Some(140.0), events);
+        let left_energy: f32 = left.iter().map(|s| s * s).sum();
+        let right_energy: f32 = right.iter().map(|s| s * s).sum();
+        assert!(left.iter().all(|s| s.is_finite()));
+        assert!(right.iter().all(|s| s.is_finite()));
+        assert!(
+            right_energy > left_energy * 10.0,
+            "ModWheel CC1 -> Pan should pan audio hard right (left={left_energy}, right={right_energy})"
+        );
+
+        // 2. Host BPM transport drives tempo-synced LFO1 -> Pan.
+        let mut p_slow = VaSynthPlugin::default();
+        let mut p_fast = VaSynthPlugin::default();
+        for p in [&p_slow, &p_fast] {
+            set_param(&p.params.lfo1_tempo_sync, true);
+            set_param(&p.params.mod1_src, PluginModSource::Lfo1);
+            set_param(&p.params.mod1_dst, PluginModDest::Pan);
+            set_param(&p.params.mod1_amt, 1.0);
+            p.params.mod1_amt.smoothed.reset(1.0);
+        }
+        let note = vec![NoteEvent::NoteOn {
+            timing: 0,
+            voice_id: VoiceID::ID(1),
+            channel: Channel::Number(0),
+            key: Key::Number(60),
+            velocity: 0.8,
+        }];
+        let (l_slow, _) = process_block_audio(&mut p_slow, 1024, Some(60.0), note.clone());
+        let (l_fast, _) = process_block_audio(&mut p_fast, 1024, Some(240.0), note);
+        let diff: f32 = l_slow
+            .iter()
+            .zip(l_fast.iter())
+            .map(|(a, b)| (a - b).abs())
+            .sum();
+        assert!(
+            diff > 0.1,
+            "Host transport BPM should change tempo-synced LFO output (diff={diff})"
         );
     }
 }
